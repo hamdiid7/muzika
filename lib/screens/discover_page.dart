@@ -23,6 +23,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:muzika/services/app_foreground.dart';
 import 'package:muzika/constants/clients.dart'
     show registerSongHintFrom, streamPlaybackHeaders, youtubeIdOf;
 import 'package:muzika/main.dart' show audioHandler;
@@ -41,6 +42,7 @@ import 'package:muzika/services/playlists_manager.dart'
 import 'package:muzika/services/youtube_canvas.dart';
 import 'package:muzika/theme/muzika_tokens.dart';
 import 'package:muzika/widgets/discover_video_card.dart';
+import 'package:muzika/services/synced_lyrics.dart';
 import 'package:muzika/widgets/lyric_video.dart';
 import 'package:muzika/widgets/muzika_sheet_scaffold.dart';
 
@@ -128,6 +130,41 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// Brings the clip on screen back to its slice's start.
   StreamSubscription<Duration>? _loopWatch;
 
+  /// Cards opened from the player's "Video": their whole video plays, and
+  /// leaving Clips carries the song on from where the video got to.
+  final _fullKeys = <String>{};
+
+  /// Their synced lyrics, shown over the video.
+  final _videoLyrics = <String, SongLyrics>{};
+
+  /// An intro the video has before the song (its extra length, when that's
+  /// up to 40 s): the lyrics wait for it.
+  Duration _introOf(Map song) {
+    final seconds = (song['duration'] as num?)?.toInt() ?? 0;
+    final video = _lengthOf['${song['ytid']}'];
+    if (seconds <= 0 || video == null) return Duration.zero;
+    final extra = video - Duration(seconds: seconds);
+    return extra > const Duration(seconds: 5) &&
+            extra <= const Duration(seconds: 40)
+        ? extra
+        : Duration.zero;
+  }
+
+  Future<void> _loadVideoLyrics(Map song) async {
+    final key = '${song['ytid']}';
+    if (_videoLyrics.containsKey(key)) return;
+    final seconds = (song['duration'] as num?)?.toInt();
+    final lyrics = await fetchSongLyrics(
+      artist: '${song['artist'] ?? ''}',
+      title: '${song['title'] ?? ''}',
+      duration: seconds == null || seconds <= 0
+          ? null
+          : Duration(seconds: seconds),
+    ).catchError((_) => null);
+    if (lyrics == null || !lyrics.isSynced || !mounted) return;
+    setState(() => _videoLyrics[key] = lyrics);
+  }
+
   /// The clip loaded in [_video], and its framing.
   String? _playing;
   CropPath? _framing;
@@ -144,7 +181,30 @@ class _DiscoverPageState extends State<DiscoverPage> {
       _showClip(asked);
     }
     clipRequest.addListener(_onRequest);
+    appInForeground.addListener(_onForeground);
     unawaited(_start());
+  }
+
+  /// Players paused because the phone was locked, to start again when it's
+  /// unlocked (unless Clips was left meanwhile).
+  final _pausedByLock = <mk.Player>[];
+
+  void _onForeground() {
+    if (!appInForeground.value) {
+      for (final player in [_video, _nextVideo, _lyricPlayer]) {
+        if (player != null && player.state.playing) {
+          _pausedByLock.add(player);
+          unawaited(player.pause());
+        }
+      }
+      return;
+    }
+    final resume = List.of(_pausedByLock);
+    _pausedByLock.clear();
+    if (!(_visible ?? false) || _paused) return;
+    for (final player in resume) {
+      unawaited(player.play());
+    }
   }
 
   void _onRequest() {
@@ -171,6 +231,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
     });
     final index = _songs.indexWhere((s) => '${s['ytid']}' == id);
     if (index < 0) return;
+    // Asked again for the card already on screen (the player's "Video"
+    // tapped a second time): it plays again from where it's asked.
+    if (index == _current && _pages.hasClients) {
+      if (_visible ?? false) unawaited(_play(_songs[index]));
+      return;
+    }
     if (_songs.length == 1 || !_pages.hasClients) {
       _current = index;
       if (_visible ?? false) unawaited(_play(_songs[index]));
@@ -209,7 +275,25 @@ class _DiscoverPageState extends State<DiscoverPage> {
       unawaited(_lyricPlayer?.pause());
       if (_resumeId != null && _resumeId == current) {
         _resumeId = null;
-        unawaited(audioHandler.play());
+        // Back from the song's own video: the song goes on from where the
+        // video got to (when the video is the song's length, no intro).
+        final key = _current < _songs.length
+            ? '${_songs[_current]['ytid']}'
+            : null;
+        final at = _video?.state.position;
+        final songLength = audioHandler.mediaItem.valueOrNull?.duration;
+        final videoLength = key == null ? null : _lengthOf[key];
+        if (key != null &&
+            _fullKeys.contains(key) &&
+            key == '${audioHandler.currentSong?['ytid'] ?? ''}' &&
+            at != null &&
+            songLength != null &&
+            videoLength != null &&
+            (songLength - videoLength).inSeconds.abs() <= 5) {
+          unawaited(audioHandler.seek(at).then((_) => audioHandler.play()));
+        } else {
+          unawaited(audioHandler.play());
+        }
       }
     }
   }
@@ -217,6 +301,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   @override
   void dispose() {
     clipRequest.removeListener(_onRequest);
+    appInForeground.removeListener(_onForeground);
     unawaited(_lyricLoop?.cancel());
     unawaited(_videoEnd?.cancel());
     unawaited(_loopWatch?.cancel());
@@ -371,6 +456,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
   /// artist's page or Liked clips); false when it has none.
   Future<bool> _resolve(Map song) async {
     final id = '${song['ytid']}';
+    // Opened from the player: its vertical video, whatever was found before.
+    final asked = clipVideoOf.remove(id);
+    if (asked != null) {
+      _withVideo(song, asked);
+      return true;
+    }
     if (_clipOf[id]?.isNotEmpty ?? false) return true;
     final video = await musicVideoFor(song).catchError((_) => null);
     if (video == null) return false;
@@ -528,7 +619,13 @@ class _DiscoverPageState extends State<DiscoverPage> {
       audio: true,
     ).catchError((_) => null);
     if (streams == null) return null;
-    final start = sliceStart(_lengthOf[key] ?? Duration.zero, _slice);
+    final full = clipFullFrom.remove(key);
+    if (full != null) _fullKeys.add(key);
+    final length = _lengthOf[key] ?? Duration.zero;
+    final start =
+        full != null && (length == Duration.zero || full < length)
+        ? full
+        : sliceStart(length, _slice);
     final native = player.platform;
     if (native is mk.NativePlayer) {
       // The headers for the sound too, which comes as a second stream.
@@ -572,6 +669,24 @@ class _DiscoverPageState extends State<DiscoverPage> {
     });
   }
 
+  /// A whole video (opened from the player): to its end, then from the
+  /// start again.
+  void _loopWhole(mk.Player player, int token) {
+    // Back to the start just before the end: a video that runs out is
+    // unloaded and loses its sound (a separate stream), so it never gets there.
+    unawaited(_loopWatch?.cancel());
+    _loopWatch = player.stream.position.listen((p) {
+      if (token != _playToken) return;
+      final length = player.state.duration;
+      if (length > const Duration(seconds: 2) &&
+          p >= length - const Duration(milliseconds: 400)) {
+        unawaited(player.seek(Duration.zero));
+      }
+    });
+    unawaited(_videoEnd?.cancel());
+    _videoEnd = null;
+  }
+
   /// The card's video slice on a loop with its own sound (the card below
   /// is usually ready and swaps in at once).
   Future<void> _play(Map song) async {
@@ -604,7 +719,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
     }
     if (token != _playToken || !mounted) return;
     if (start == null) return _dropCard(song);
-    _loop(player, start, token);
+    if (_fullKeys.contains(key)) {
+      _loopWhole(player, token);
+      unawaited(_loadVideoLyrics(song));
+    } else {
+      _loop(player, start, token);
+    }
     setState(() => _playing = _clipOf[key]);
     if (_visible ?? false) unawaited(player.play());
     _prefetch(_current);
@@ -850,6 +970,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
                       paused: active && _paused,
                       onTogglePause: _togglePause,
                       onOpenPlayer: () => _openPlayer(song),
+                      videoLyrics: active
+                          ? _videoLyrics['${song['ytid']}']
+                          : null,
+                      videoLyricOffset: _introOf(song),
                     );
                   },
                 ),

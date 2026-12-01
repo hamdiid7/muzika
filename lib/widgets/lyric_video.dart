@@ -199,3 +199,145 @@ class _LyricVideoState extends State<LyricVideo>
     );
   }
 }
+
+/// The lyrics over a music video (opened from the player's "Video"), low
+/// on the left, timed by the video ([offset] is an intro the video has and
+/// the song doesn't). A word-timed line lights up word by word as it's
+/// sung; a line-timed one shows big, with the lines around it dimmed.
+class VideoLyricLine extends StatelessWidget {
+  const VideoLyricLine({
+    super.key,
+    required this.lyrics,
+    required this.position,
+    this.offset = Duration.zero,
+  });
+
+  final SongLyrics lyrics;
+  final Stream<Duration> position;
+  final Duration offset;
+
+  static const _dim = Color(0x61FFFFFF);
+  static const _shadows = [Shadow(color: Color(0x99000000), blurRadius: 14)];
+
+  int _indexAt(List<LyricLine> lines, Duration at) {
+    var current = -1;
+    for (final (i, l) in lines.indexed) {
+      if (l.time > at) break;
+      if (l.text.trim().isNotEmpty) current = i;
+    }
+    return current;
+  }
+
+  String _textOf(List<LyricLine> lines, int i, int step) {
+    for (var j = i + step; j >= 0 && j < lines.length; j += step) {
+      final t = lines[j].text.trim();
+      if (t.isNotEmpty) return t;
+    }
+    return '';
+  }
+
+  TextStyle _style(double size, Color color) => muzikaHeading(
+    size,
+    weight: 800,
+    color: color,
+  ).copyWith(height: 1.18, letterSpacing: -0.4, shadows: _shadows);
+
+  /// B: the words sung so far white, the rest dim.
+  Widget _wordFill(LyricLine line, Duration at) {
+    return Text.rich(
+      TextSpan(
+        children: [
+          for (final w in line.words!)
+            TextSpan(
+              text: w.text,
+              style: _style(26, w.time <= at ? Colors.white : _dim),
+            ),
+        ],
+      ),
+      key: ValueKey(line.time),
+    );
+  }
+
+  /// D: the line big, the one before and after small and dim.
+  Widget _stacked(List<LyricLine> lines, int i) {
+    final before = _textOf(lines, i, -1);
+    final after = _textOf(lines, i, 1);
+    final small = _style(15, _dim).copyWith(fontWeight: FontWeight.w600);
+    return Column(
+      key: ValueKey(i),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (before.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              before,
+              style: small,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        Text(lines[i].text.trim(), style: _style(26, Colors.white)),
+        if (after.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              after,
+              style: small,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lines = lyrics.lines ?? const <LyricLine>[];
+    return IgnorePointer(
+      child: Align(
+        alignment: const Alignment(-1, 0.62),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 22),
+          child: StreamBuilder<Duration>(
+            stream: position,
+            builder: (context, snapshot) {
+              final at =
+                  (snapshot.data ?? Duration.zero) -
+                  offset +
+                  const Duration(milliseconds: 150);
+              final i = _indexAt(lines, at);
+              final child = i < 0
+                  ? const SizedBox.shrink(key: ValueKey(-1))
+                  : lines[i].words != null
+                  ? _wordFill(lines[i], at)
+                  : _stacked(lines, i);
+              return AnimatedSwitcher(
+                duration: const Duration(milliseconds: 320),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                layoutBuilder: (current, previous) => Stack(
+                  alignment: Alignment.bottomLeft,
+                  children: [...previous, if (current != null) current],
+                ),
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween(
+                      begin: const Offset(0, 0.15),
+                      end: Offset.zero,
+                    ).animate(animation),
+                    child: child,
+                  ),
+                ),
+                child: child,
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}

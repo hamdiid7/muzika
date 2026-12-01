@@ -20,6 +20,9 @@ import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent;
+import 'package:flutter/physics.dart' show Simulation;
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -41,7 +44,6 @@ import 'package:muzika/widgets/muzika_mosaic.dart';
 import 'package:muzika/widgets/muzika_shimmer.dart';
 import 'package:muzika/widgets/muzika_song_actions.dart';
 import 'package:muzika/widgets/muzika_song_row.dart';
-import 'package:muzika/widgets/playlist_page/download_button.dart';
 import 'package:muzika/widgets/shelf_arrows.dart';
 import 'package:muzika/widgets/song_rows_shelf.dart';
 import 'package:muzika/widgets/story_row.dart';
@@ -56,14 +58,19 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  late Future<List<Map>> _forYou = forYouSongs();
-  late Future<List<HomeRadio>> _radios = homeRadios();
-  late Future<List<DailyMix>> _mixes = dailyMixes();
+  late final Future<List<Map>> _forYou = forYouSongs();
+  late final Future<List<HomeRadio>> _radios = homeRadios();
+  late final Future<List<DailyMix>> _mixes = dailyMixes();
   late Future<List<Map>> _newReleases = newReleaseSongs();
   late Future<List<HomeStory>> _stories = homeStories();
+  late final _scroll = ScrollController();
+  late final _storyProgress = ValueNotifier<double?>(null);
+  late bool _storiesExpanded = false;
+  double? _storyPull;
+  List<Map> _listenAgainSongs = const [];
 
   /// The grid fills in its new picks as For you and the playlists arrive.
-  late Future<void> _gridReady = Future.wait([_forYou, _radios]);
+  late final Future<void> _gridReady = Future.wait([_forYou, _radios]);
   HomeChip? _chip;
   Future<List<Map>>? _chipSongs;
 
@@ -88,20 +95,66 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     homeStoriesChanged.removeListener(_storiesChanged);
+    _scroll.dispose();
+    _storyProgress.dispose();
     super.dispose();
   }
 
-  Future<void> _refresh() async {
-    setState(() {
-      _forYou = forYouSongs();
-      _radios = homeRadios();
-      _mixes = dailyMixes();
-      _newReleases = newReleaseSongs();
-      _stories = homeStories();
-      _gridReady = Future.wait([_forYou, _radios]);
-      if (_chip != null) _chipSongs = chipSongs(_chip!);
-    });
-    await Future.wait([_forYou, _radios]);
+  void _setStoriesExpanded(bool expanded) {
+    if (mounted && _storiesExpanded != expanded) {
+      setState(() => _storiesExpanded = expanded);
+    }
+  }
+
+  void _handleFeedScroll(ScrollNotification notification) {
+    if (notification.depth != 0 || notification.metrics.axis != Axis.vertical) {
+      return;
+    }
+    final offset =
+        notification.metrics.pixels - notification.metrics.minScrollExtent;
+    if (notification is ScrollStartNotification) {
+      _storyPull = offset == 0 && notification.dragDetails != null ? 0 : null;
+      return;
+    }
+    if (notification is ScrollUpdateNotification && offset != 0) {
+      _storyPull = null;
+      if (offset > 24 && _storiesExpanded) {
+        scheduleMicrotask(() => _setStoriesExpanded(false));
+      }
+    }
+    final pull = _storyPull;
+    if (pull == null) return;
+    if (notification is OverscrollNotification &&
+        notification.dragDetails != null &&
+        offset == 0) {
+      final delta = _storiesExpanded
+          ? notification.overscroll
+          : -notification.overscroll;
+      final distance = (pull + delta).clamp(0.0, double.infinity);
+      _storyPull = distance;
+      scheduleMicrotask(() {
+        if (mounted && _storyPull == distance) {
+          final progress = (distance / 112).clamp(0.0, 1.0);
+          _storyProgress.value = _storiesExpanded ? 1 - progress : progress;
+        }
+      });
+    } else if (notification is ScrollEndNotification) {
+      final wasExpanded = _storiesExpanded;
+      _storyPull = null;
+      scheduleMicrotask(() {
+        if (!mounted) return;
+        if (pull >= 48) _setStoriesExpanded(!wasExpanded);
+        _storyProgress.value = null;
+      });
+    }
+  }
+
+  void _handleStoryWheel(PointerScrollEvent event) {
+    if (event.scrollDelta.dy < 0 &&
+        _scroll.hasClients &&
+        _scroll.position.pixels <= _scroll.position.minScrollExtent) {
+      _setStoriesExpanded(true);
+    }
   }
 
   void _selectChip(HomeChip chip) {
@@ -122,10 +175,14 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       body: SafeArea(
         bottom: false,
-        child: RefreshIndicator(
-          onRefresh: _refresh,
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (notification) {
+            _handleFeedScroll(notification);
+            return false;
+          },
           child: AnimatedBuilder(
             animation: Listenable.merge([
+              NavigationManager.router.routerDelegate,
               userRecentlyPlayed,
               userCustomPlaylists,
               userLikedSongsList,
@@ -136,78 +193,100 @@ class _HomePageState extends State<HomePage> {
                 for (final t in grid)
                   if (t.kind == 'song') t.id,
               };
-              // Five, so Home stays short.
-              final again = listenAgain(exclude: gridSongIds).take(5).toList();
+              // Keep the rows in place while Home is on screen. Playback
+              // continues recording history for the next time Home is shown.
+              final homeVisible =
+                  NavigationManager.topLocation == NavigationManager.homePath &&
+                  ModalRoute.isCurrentOf(context) != false;
+              if (!homeVisible || _listenAgainSongs.isEmpty) {
+                _listenAgainSongs = listenAgain(exclude: gridSongIds);
+              }
+              final again = _listenAgainSongs;
               final isNew = grid.isEmpty && again.isEmpty;
-              return CustomScrollView(
-                slivers: [
-                  const SliverToBoxAdapter(child: _Header()),
-                  // New music videos, as Instagram's stories.
-                  SliverToBoxAdapter(child: StoryRow(future: _stories)),
-                  // Once a chip is picked the row stays on top while you
-                  // scroll its mix, so switching is one tap away.
-                  SliverPersistentHeader(
-                    pinned: _chip != null,
-                    delegate: _ChipsHeader(
-                      chips: homeChips(),
-                      selected: _chip?.label,
-                      onTap: _selectChip,
-                    ),
+              return Listener(
+                onPointerSignal: (event) {
+                  if (event is PointerScrollEvent) _handleStoryWheel(event);
+                },
+                child: CustomScrollView(
+                  controller: _scroll,
+                  scrollBehavior: ScrollConfiguration.of(context).copyWith(
+                    dragDevices: {
+                      ...ScrollConfiguration.of(context).dragDevices,
+                      PointerDeviceKind.mouse,
+                    },
                   ),
-                  SliverToBoxAdapter(
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 250),
-                      switchInCurve: Curves.easeOutCubic,
-                      child: _chip != null
-                          ? _ChipMix(
-                              key: ValueKey(_chip!.label),
-                              chip: _chip!,
-                              future: _chipSongs!,
-                            )
-                          : Column(
-                              key: const ValueKey('feed'),
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                if (isNew)
-                                  _EmptyState(
-                                    onCreatePlaylist: () =>
-                                        showCreatePlaylistDialog(context),
-                                  ),
-                                // Half the grid is what you play, half is new
-                                // to you (once For you has found it).
-                                FutureBuilder<void>(
-                                  future: _gridReady,
-                                  builder: (context, _) {
-                                    final tiles = homeGrid();
-                                    if (tiles.isEmpty) {
-                                      return const SizedBox.shrink();
-                                    }
-                                    return _ForYouGrid(tiles: tiles);
-                                  },
-                                ),
-                                // Spotify-style mixes of your artists.
-                                _DailyMixes(future: _mixes),
-                                if (again.isNotEmpty) ...[
-                                  const _SectionTitle('Or listen again'),
-                                  for (final (i, song) in again.indexed)
-                                    MuzikaSongRow(
-                                      song: song,
-                                      queue: again,
-                                      index: i,
+                  physics: _StoryPullPhysics(
+                    capture: (delta) =>
+                        _storyPull != null &&
+                        (_storiesExpanded ? delta > 0 : delta < 0),
+                    holding: () => (_storyPull ?? 0) > 0,
+                  ),
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: StoryRow(
+                        future: _stories,
+                        expanded: _storiesExpanded,
+                        dragProgress: _storyProgress,
+                        onToggle: () => _setStoriesExpanded(!_storiesExpanded),
+                        headerBuilder: (stories) => _Header(stories: stories),
+                      ),
+                    ),
+                    SliverToBoxAdapter(
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 250),
+                        switchInCurve: Curves.easeOutCubic,
+                        child: _chip != null
+                            ? _ChipMix(
+                                key: ValueKey(_chip!.label),
+                                chip: _chip!,
+                                future: _chipSongs!,
+                              )
+                            : Column(
+                                key: const ValueKey('feed'),
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (isNew)
+                                    _EmptyState(
+                                      onCreatePlaylist: () =>
+                                          showCreatePlaylistDialog(context),
                                     ),
+                                  // Half the grid is what you play, half is new
+                                  // to you (once For you has found it).
+                                  FutureBuilder<void>(
+                                    future: _gridReady,
+                                    builder: (context, _) {
+                                      final tiles = homeGrid();
+                                      if (tiles.isEmpty) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return _ForYouGrid(tiles: tiles);
+                                    },
+                                  ),
+                                  // Spotify-style mixes of your artists.
+                                  _DailyMixes(future: _mixes),
+                                  if (again.isNotEmpty) ...[
+                                    const _SectionTitle('Or listen again'),
+                                    for (final (i, song) in again.indexed)
+                                      MuzikaSongRow(
+                                        key: ValueKey(song['ytid']),
+                                        song: song,
+                                        queue: again,
+                                        index: i,
+                                      ),
+                                  ],
+                                  // Only what relates to what you play; no
+                                  // shelf at all when none of it does.
+                                  _NewReleases(future: _newReleases),
+                                  _ForYouSongs(future: _forYou),
+                                  _Radios(future: _radios),
                                 ],
-                                // Only what relates to what you play; no
-                                // shelf at all when none of it does.
-                                _NewReleases(future: _newReleases),
-                                _ForYouSongs(future: _forYou),
-                                _Radios(future: _radios),
-                              ],
-                            ),
+                              ),
+                      ),
                     ),
-                  ),
-                  const SliverToBoxAdapter(child: SizedBox(height: 12)),
-                  const SliverToBoxAdapter(child: MiniPlayerBottomSpace()),
-                ],
+                    const SliverToBoxAdapter(child: SizedBox(height: 12)),
+                    const SliverToBoxAdapter(child: MiniPlayerBottomSpace()),
+                  ],
+                ),
               );
             },
           ),
@@ -217,28 +296,77 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
+// Keep the feed at the top while its overscroll distance drives Stories.
+// Outside that gesture, Home keeps Muzika's usual bouncing physics.
+class _StoryPullPhysics extends BouncingScrollPhysics {
+  const _StoryPullPhysics({
+    required this.capture,
+    required this.holding,
+    super.parent,
+  });
+
+  final bool Function(double delta) capture;
+  final bool Function() holding;
+
+  @override
+  _StoryPullPhysics applyTo(ScrollPhysics? ancestor) => _StoryPullPhysics(
+    capture: capture,
+    holding: holding,
+    parent: buildParent(ancestor),
+  );
+
+  @override
+  double applyBoundaryConditions(ScrollMetrics position, double value) {
+    final delta = value - position.pixels;
+    if (position.pixels == position.minScrollExtent &&
+        (holding() || capture(delta))) {
+      return delta;
+    }
+    return super.applyBoundaryConditions(position, value);
+  }
+
+  @override
+  Simulation? createBallisticSimulation(
+    ScrollMetrics position,
+    double velocity,
+  ) {
+    if (position.pixels == position.minScrollExtent && holding()) return null;
+    return super.createBallisticSimulation(position, velocity);
+  }
+}
+
 class _Header extends StatelessWidget {
-  const _Header();
+  const _Header({required this.stories});
+
+  final Widget stories;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    // The wide Windows layout: no title (the window has it), and search is
-    // an icon here beside the ring rather than in the sidebar.
     return ValueListenableBuilder<bool>(
       valueListenable: desktopPanels,
       builder: (context, desktop, _) => Padding(
         // 20 on the left, like every shelf below it.
-        padding: const EdgeInsets.fromLTRB(20, 12, 12, 4),
+        padding: const EdgeInsets.fromLTRB(
+          20,
+          12,
+          12,
+          StoryRow.headerBottomPadding,
+        ),
         child: Row(
           children: [
-            if (!desktop) ...[
-              Text('Muzika', style: muzikaHeading(29, color: scheme.onSurface)),
-              const SizedBox(width: 10),
-            ],
+            stories,
+            Expanded(
+              child: Text(
+                'Muzika',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: muzikaHeading(29, color: scheme.onSurface),
+              ),
+            ),
             const _TunnelBadge(),
-            const Spacer(),
             if (desktop) ...[
+              const SizedBox(width: 8),
               Tooltip(
                 message: 'Search',
                 child: InkWell(
@@ -669,6 +797,8 @@ class _ForYouGrid extends StatelessWidget {
   const _ForYouGrid({required this.tiles});
 
   final List<HomeTile> tiles;
+  static const _tileHeight = 52.0;
+  static const _artistInset = 5.0;
 
   void _open(BuildContext context, HomeTile tile) {
     switch (tile.kind) {
@@ -693,6 +823,7 @@ class _ForYouGrid extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
       child: GridView.builder(
+        primary: false,
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
         padding: EdgeInsets.zero,
@@ -701,7 +832,7 @@ class _ForYouGrid extends StatelessWidget {
           crossAxisCount: 2,
           mainAxisSpacing: 8,
           crossAxisSpacing: 8,
-          mainAxisExtent: 60,
+          mainAxisExtent: _tileHeight,
         ),
         itemBuilder: (context, i) {
           final tile = tiles[i];
@@ -723,51 +854,43 @@ class _ForYouGrid extends StatelessWidget {
                 children: [
                   if (tile.kind == 'liked')
                     Container(
-                      width: 60,
-                      height: 60,
+                      width: _tileHeight,
+                      height: _tileHeight,
                       color: scheme.onSurface,
                       child: Icon(
                         FluentIcons.heart_24_filled,
+                        size: 21,
                         color: scheme.surface,
                       ),
                     )
                   else if (tile.image == null && tile.images.isNotEmpty)
-                    MuzikaMosaic(images: tile.images, size: 60, radius: 0)
+                    MuzikaMosaic(
+                      images: tile.images,
+                      size: _tileHeight,
+                      radius: 0,
+                    )
                   else
                     Padding(
-                      padding: EdgeInsets.all(round ? 6 : 0),
+                      padding: EdgeInsets.all(round ? _artistInset : 0),
                       child: MuzikaCover(
                         song: {'image': tile.image, 'lowResImage': tile.image},
-                        size: round ? 48 : 60,
-                        radius: round ? 24 : 0,
+                        size: round
+                            ? _tileHeight - 2 * _artistInset
+                            : _tileHeight,
+                        radius: round ? _tileHeight / 2 - _artistInset : 0,
                       ),
                     ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          tile.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: muzikaBody(
-                            13.5,
-                            weight: 700,
-                            color: scheme.onSurface,
-                          ).copyWith(height: 1.15),
-                        ),
-                        Text(
-                          tile.subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: muzikaBody(
-                            11.5,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
+                    child: Text(
+                      tile.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: muzikaBody(
+                        13,
+                        weight: 700,
+                        color: scheme.onSurface,
+                      ).copyWith(height: 1.15),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -838,7 +961,7 @@ class _Radios extends StatelessWidget {
     );
   }
 
-  static const _card = 150.0;
+  static const _card = 132.0;
 
   @override
   Widget build(BuildContext context) {
@@ -868,76 +991,17 @@ class _Radios extends StatelessWidget {
                       width: _card,
                       child: InkWell(
                         borderRadius: BorderRadius.circular(12),
-                        // A tap opens the playlist; its ▶ plays it.
                         onTap: () => _openRadio(context, radio),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Stack(
-                              children: [
-                                MuzikaMosaic(
-                                  images: [
-                                    for (final s in radio.songs.take(4))
-                                      ?(s['lowResImage'] ?? s['image'])
-                                          ?.toString(),
-                                  ],
-                                  size: _card,
-                                  radius: 12,
-                                ),
-                                if (radio.playlistId != null)
-                                  Positioned(
-                                    right: 6,
-                                    top: 6,
-                                    child: DecoratedBox(
-                                      decoration: BoxDecoration(
-                                        color: scheme.surface.withValues(
-                                          alpha: 0.9,
-                                        ),
-                                        shape: BoxShape.circle,
-                                      ),
-                                      child: PlaylistDownloadButton(
-                                        playlistId: radio.playlistId!,
-                                        compact: true,
-                                        songs: radio.songs,
-                                        resolvePlaylist: () async => {
-                                          'ytid': radio.playlistId,
-                                          'title': radio.title,
-                                          'image':
-                                              radio
-                                                  .songs
-                                                  .first['highResImage'] ??
-                                              radio.songs.first['image'],
-                                          'list': radio.songs,
-                                        },
-                                      ),
-                                    ),
-                                  ),
-                                Positioned(
-                                  right: 8,
-                                  bottom: 8,
-                                  child: Material(
-                                    color: scheme.surface,
-                                    shape: const CircleBorder(),
-                                    child: InkWell(
-                                      customBorder: const CircleBorder(),
-                                      onTap: () =>
-                                          audioHandler.addPlaylistToQueue(
-                                            radio.songs,
-                                            replace: true,
-                                          ),
-                                      child: SizedBox(
-                                        width: 36,
-                                        height: 36,
-                                        child: Icon(
-                                          FluentIcons.play_20_filled,
-                                          size: 18,
-                                          color: scheme.onSurface,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                            MuzikaMosaic(
+                              images: [
+                                for (final s in radio.songs.take(4))
+                                  ?(s['lowResImage'] ?? s['image'])?.toString(),
                               ],
+                              size: _card,
+                              radius: 12,
                             ),
                             const SizedBox(height: 8),
                             Text(

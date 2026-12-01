@@ -19,11 +19,13 @@ import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:flutter/services.dart';
 import 'package:muzika/screens/daily_story_page.dart';
 import 'package:muzika/services/story_reminder.dart';
 import 'package:muzika/widgets/muzika_logo.dart';
+import 'package:muzika/widgets/shelf_arrows.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:muzika/screens/story_viewer_page.dart';
 import 'package:muzika/services/deezer_catalog.dart' show deezerArtistPhoto;
@@ -311,15 +313,31 @@ class CollabArtistAvatars extends StatelessWidget {
   }
 }
 
-/// Instagram's row of stories, at the top of Home. First Muzika's own
-/// (the logo): the day in music once it's ready at 9 pm, else Settings.
-/// Then one bubble per artist with something new (all their new songs play
-/// in a row), the ones not watched yet first, each with a coloured ring
-/// until it's watched.
+/// Compact previews in the Home header and an expandable artist shelf.
 class StoryRow extends StatelessWidget {
-  const StoryRow({super.key, required this.future});
+  const StoryRow({
+    super.key,
+    required this.future,
+    required this.expanded,
+    required this.dragProgress,
+    required this.onToggle,
+    required this.headerBuilder,
+  });
 
   final Future<List<HomeStory>> future;
+  final bool expanded;
+  final ValueListenable<double?> dragProgress;
+  final VoidCallback onToggle;
+  final Widget Function(Widget previews) headerBuilder;
+
+  static const headerBottomPadding = 4.0;
+  static const _previewHeight = 48.0;
+  static const _previewTop = 6.0;
+  static const _previewStride = 18.0;
+  static const _bubbleWidth = 74.0;
+  static const _avatarSize = 70.0;
+  static const _shelfGap = 12.0;
+  static const _shelfTop = 8.0;
 
   static const _ring = [
     Color(0xFFFEDA75),
@@ -327,6 +345,15 @@ class StoryRow extends StatelessWidget {
     Color(0xFFD62976),
     Color(0xFF962FBF),
   ];
+
+  static String _photo(List<HomeStory> run) =>
+      storyArtistPhotos[storyArtistKey(run.first)] ??
+      run
+          .map((s) => s.video.photo)
+          .firstWhere(
+            (photo) => photo.isNotEmpty && !photo.contains('i.ytimg.com'),
+            orElse: () => run.first.video.photo,
+          );
 
   @override
   Widget build(BuildContext context) {
@@ -348,48 +375,49 @@ class StoryRow extends StatelessWidget {
               ...groups.values.where((g) => !watched(g)),
               ...groups.values.where(watched),
             ];
-            // The viewer gets them in that order, so it carries on from
-            // one artist to the next.
-            final ordered = [for (final g in runs) ...g];
-            return SizedBox(
-              height: 104,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                // Lined up with the title and the shelves (20 on the left).
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                itemCount: runs.length + 1,
-                // No gap for Muzika's own while it isn't there.
-                separatorBuilder: (_, i) => SizedBox(
-                  width: i == 0 && !StoryReminder.isAvailable ? 0 : 12,
-                ),
-                itemBuilder: (context, i) {
-                  if (i == 0) return const _MuzikaBubble();
-                  final run = runs[i - 1];
-                  final start = ordered.indexOf(run.first);
-                  // Opens at their first one not watched yet.
-                  final unseen = run.indexWhere(
-                    (s) => !seen.contains(s.video.id),
-                  );
-                  // The artist's own photo (Deezer's), else one from
-                  // their stories that isn't a video's picture.
-                  final photo =
-                      storyArtistPhotos[storyArtistKey(run.first)] ??
-                      run
-                          .map((s) => s.video.photo)
-                          .firstWhere(
-                            (p) => p.isNotEmpty && !p.contains('i.ytimg.com'),
-                            orElse: () => run.first.video.photo,
-                          );
-                  return _Bubble(
-                    photo: photo,
-                    label: run.first.video.artist,
-                    watched: watched(run),
-                    count: run.length,
-                    onTap: () => openStories(
-                      context,
-                      ordered,
-                      start + (unseen < 0 ? 0 : unseen),
-                    ),
+            if (runs.isEmpty) return headerBuilder(const _MuzikaBubble());
+            final preview = runs.take(3).toList(growable: false);
+            return ValueListenableBuilder<double?>(
+              valueListenable: dragProgress,
+              child: _artistShelf(context, runs, seen),
+              builder: (context, drag, shelf) => TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0.0, end: drag ?? (expanded ? 1.0 : 0.0)),
+                duration:
+                    drag != null || MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : Duration(milliseconds: expanded ? 240 : 190),
+                curve: expanded ? Curves.easeOutCubic : Curves.easeInCubic,
+                child: shelf,
+                builder: (context, progress, shelf) {
+                  final reveal = ((progress - 0.78) / 0.22).clamp(0.0, 1.0);
+                  final interactive = expanded && progress == 1;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      headerBuilder(
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _storyToggle(preview, seen, progress, reveal),
+                            const _MuzikaBubble(),
+                          ],
+                        ),
+                      ),
+                      if (progress > 0)
+                        ClipRect(
+                          child: Align(
+                            alignment: Alignment.topCenter,
+                            heightFactor: progress,
+                            child: IgnorePointer(
+                              ignoring: !interactive,
+                              child: ExcludeSemantics(
+                                excluding: !interactive,
+                                child: Opacity(opacity: reveal, child: shelf),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   );
                 },
               ),
@@ -397,6 +425,147 @@ class StoryRow extends StatelessWidget {
           },
         );
       },
+    );
+  }
+
+  Widget _storyToggle(
+    List<List<HomeStory>> preview,
+    Set<String> seen,
+    double progress,
+    double reveal,
+  ) {
+    // The moving previews land on the first three shelf bubbles. The shelf
+    // then takes over so its avatars keep their labels, counts, and buttons.
+    final travel = (progress / 0.86).clamp(0.0, 1.0);
+    const shelfY = _previewHeight + headerBottomPadding + _shelfTop;
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(end: 8),
+      child: Tooltip(
+        message: expanded ? 'Collapse stories' : 'Expand stories',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(24),
+          onTap: onToggle,
+          child: SizedBox(
+            width: 44 + _previewStride * (preview.length - 1) * (1 - progress),
+            height: _previewHeight,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                if (reveal > 0)
+                  Positioned.fill(
+                    child: Opacity(
+                      opacity: reveal,
+                      child: const Icon(FluentIcons.chevron_up_24_regular),
+                    ),
+                  ),
+                if (reveal < 1)
+                  for (var i = preview.length - 1; i >= 0; i--)
+                    PositionedDirectional(
+                      start:
+                          _previewStride * i * (1 - travel) +
+                          ((_bubbleWidth - _avatarSize) / 2 +
+                                  (_bubbleWidth + _shelfGap) * i) *
+                              travel,
+                      top: _previewTop + (shelfY - _previewTop) * travel,
+                      child: Opacity(
+                        opacity: 1 - reveal,
+                        child: _StoryPreview(
+                          size: 36 + (_avatarSize - 36) * travel,
+                          photo: _photo(preview[i]),
+                          watched: preview[i].every(
+                            (s) => seen.contains(s.video.id),
+                          ),
+                        ),
+                      ),
+                    ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _artistShelf(
+    BuildContext context,
+    List<List<HomeStory>> runs,
+    Set<String> seen,
+  ) {
+    final ordered = [for (final group in runs) ...group];
+    Widget buildList(ScrollController? controller) => ListView.separated(
+      controller: controller,
+      primary: false,
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      itemCount: runs.length,
+      separatorBuilder: (_, _) => const SizedBox(width: _shelfGap),
+      itemBuilder: (context, i) {
+        final run = runs[i];
+        final unseen = run.indexWhere((s) => !seen.contains(s.video.id));
+        return _Bubble(
+          photo: _photo(run),
+          label: run.first.video.artist,
+          watched: unseen < 0,
+          count: run.length,
+          onTap: () => openStories(
+            context,
+            ordered,
+            ordered.indexOf(run.first) + (unseen < 0 ? 0 : unseen),
+          ),
+        );
+      },
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: _shelfTop),
+      child: SizedBox(
+        height: 104,
+        child: Theme.of(context).platform == TargetPlatform.windows
+            ? ShelfArrows(pictureHeight: _avatarSize, builder: buildList)
+            : buildList(null),
+      ),
+    );
+  }
+}
+
+class _StoryPreview extends StatelessWidget {
+  const _StoryPreview({
+    this.photo = '',
+    this.size = 36,
+    required this.watched,
+    this.child,
+  });
+
+  final String photo;
+  final double size;
+  final bool watched;
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: size,
+      height: size,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: watched ? scheme.outlineVariant : null,
+        gradient: watched
+            ? null
+            : const LinearGradient(
+                begin: Alignment.bottomLeft,
+                end: Alignment.topRight,
+                colors: StoryRow._ring,
+              ),
+        border: Border.all(color: scheme.surface),
+      ),
+      child: CircleAvatar(
+        backgroundColor: scheme.surfaceContainerHigh,
+        backgroundImage: photo.isEmpty
+            ? null
+            : CachedNetworkImageProvider(photo),
+        child: child,
+      ),
     );
   }
 }
@@ -410,7 +579,6 @@ class _Bubble extends StatelessWidget {
     required this.watched,
     required this.onTap,
     this.count = 1,
-    this.child,
   });
 
   final String photo;
@@ -419,9 +587,6 @@ class _Bubble extends StatelessWidget {
   final int count;
   final VoidCallback onTap;
 
-  /// In place of the photo (Muzika's logo).
-  final Widget? child;
-
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -429,15 +594,15 @@ class _Bubble extends StatelessWidget {
       borderRadius: BorderRadius.circular(40),
       onTap: onTap,
       child: SizedBox(
-        width: 74,
+        width: StoryRow._bubbleWidth,
         child: Column(
           children: [
             Stack(
               clipBehavior: Clip.none,
               children: [
                 Container(
-                  width: 70,
-                  height: 70,
+                  width: StoryRow._avatarSize,
+                  height: StoryRow._avatarSize,
                   padding: const EdgeInsets.all(3),
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
@@ -458,14 +623,12 @@ class _Bubble extends StatelessWidget {
                       shape: BoxShape.circle,
                       color: scheme.surface,
                     ),
-                    child:
-                        child ??
-                        CircleAvatar(
-                          backgroundColor: scheme.surfaceContainerHigh,
-                          backgroundImage: photo.isEmpty
-                              ? null
-                              : CachedNetworkImageProvider(photo),
-                        ),
+                    child: CircleAvatar(
+                      backgroundColor: scheme.surfaceContainerHigh,
+                      backgroundImage: photo.isEmpty
+                          ? null
+                          : CachedNetworkImageProvider(photo),
+                    ),
                   ),
                 ),
                 if (count > 1)
@@ -514,7 +677,7 @@ class _Bubble extends StatelessWidget {
   }
 }
 
-/// Muzika's own story, first in the row: "Your day", today's day in music,
+/// Muzika's own story beside the artist previews: "Your day", today's day in music,
 /// from 9 pm (once something was played). Ringed until watched; a tap
 /// plays it. Not there the rest of the day.
 class _MuzikaBubble extends StatefulWidget {
@@ -574,17 +737,23 @@ class _MuzikaBubbleState extends State<_MuzikaBubble> {
   @override
   Widget build(BuildContext context) {
     if (!_there) return const SizedBox.shrink();
-    return _Bubble(
-      photo: '',
-      label: 'Your day',
-      watched: !_ready,
-      onTap: _openStory,
-      // The app's icon: the white logo on near-black.
-      child: const CircleAvatar(
-        backgroundColor: Color(0xFF191919),
-        child: Padding(
-          padding: EdgeInsets.all(12),
-          child: MuzikaLogo(height: 22, color: Colors.white),
+    return Tooltip(
+      message: 'Your day',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: _openStory,
+        child: SizedBox(
+          width: 44,
+          height: 48,
+          child: Center(
+            child: _StoryPreview(
+              watched: !_ready,
+              child: const CircleAvatar(
+                backgroundColor: Color(0xFF191919),
+                child: MuzikaLogo(height: 14, color: Colors.white),
+              ),
+            ),
+          ),
         ),
       ),
     );

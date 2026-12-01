@@ -28,6 +28,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:muzika/services/app_foreground.dart';
 import 'package:muzika/services/analytics.dart';
 import 'package:muzika/extensions/l10n.dart';
 import 'package:muzika/localization/app_localizations.dart';
@@ -221,6 +222,8 @@ class _MuzikaState extends State<Muzika> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
+    // Videos stop while the phone is locked (see app_foreground.dart).
+    updateAppForeground(state);
     // Persist listening stats when the app leaves the foreground. This is the
     // reliable moment to snapshot and flush: unlike widget dispose, these
     // callbacks are delivered before the OS suspends or terminates the process.

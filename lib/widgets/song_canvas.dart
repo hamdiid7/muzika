@@ -21,6 +21,7 @@ import 'package:audio_service/audio_service.dart' show AudioProcessingState;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:muzika/services/app_foreground.dart';
 import 'package:muzika/main.dart' show audioHandler;
 import 'package:muzika/services/settings_manager.dart';
 import 'package:muzika/services/youtube_canvas.dart';
@@ -65,7 +66,19 @@ class _SongCanvasState extends State<SongCanvas> {
   void initState() {
     super.initState();
     canvasEnabled.addListener(_reload);
+    appInForeground.addListener(_onForeground);
     _reload();
+  }
+
+  /// Locked or another app in front: the video goes (its player closed);
+  /// back on screen, it comes back.
+  void _onForeground() {
+    if (appInForeground.value) {
+      _reload();
+    } else {
+      _songId = null; // a load under way stops
+      unawaited(_stop());
+    }
   }
 
   @override
@@ -84,7 +97,7 @@ class _SongCanvasState extends State<SongCanvas> {
     final id = '${widget.song['ytid']}';
     _songId = id;
     await _stop();
-    if (!canvasEnabled.value) return;
+    if (!canvasEnabled.value || !appInForeground.value) return;
     // The song first: its video is looked up once it plays, so the two
     // don't share a slow line (a paused song waits up to half a minute).
     for (var i = 0; i < 100 && !_songPlaying(id); i++) {
@@ -93,7 +106,11 @@ class _SongCanvasState extends State<SongCanvas> {
     }
     // The song's music video on YouTube.
     final video = await youtubeCanvasFor(widget.song).catchError((_) => null);
-    if (video == null || !mounted || _songId != id || !canvasEnabled.value) {
+    if (video == null ||
+        !mounted ||
+        _songId != id ||
+        !canvasEnabled.value ||
+        !appInForeground.value) {
       return;
     }
     // Only the loop is needed: mpv's usual 32 MB read-ahead downloads the
@@ -160,6 +177,7 @@ class _SongCanvasState extends State<SongCanvas> {
   @override
   void dispose() {
     canvasEnabled.removeListener(_reload);
+    appInForeground.removeListener(_onForeground);
     _songId = null;
     final player = _player;
     unawaited(_watch?.cancel());

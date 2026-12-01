@@ -23,6 +23,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:muzika/services/app_foreground.dart';
 import 'package:muzika/extensions/l10n.dart';
 import 'package:muzika/main.dart';
 import 'package:muzika/screens/playlist_page.dart';
@@ -1362,6 +1363,7 @@ class _HeroStoryVideoState extends State<_HeroStoryVideo> {
     _check = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       final front =
+          appInForeground.value &&
           (ModalRoute.of(context)?.isCurrent ?? true) &&
           TickerMode.valuesOf(context).enabled;
       if (front) {

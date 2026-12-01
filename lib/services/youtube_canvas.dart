@@ -64,6 +64,75 @@ Future<MusicVideo?> musicVideoFor(Map song) async {
   return (id: videoId, length: Duration(seconds: int.tryParse(seconds) ?? 0));
 }
 
+/// The song's official vertical video on YouTube ("Billie Eilish - bad guy
+/// (Vertical Video)", made for phones), or null when it has none: the
+/// artist's own channel (or their VEVO), "vertical" in the title, about the
+/// song's length. Kept a month, the "none" too.
+Future<MusicVideo?> verticalVideoFor(Map song) async {
+  final id = '${song['ytid'] ?? ''}';
+  final title = '${song['title'] ?? ''}'.trim();
+  final artist = '${song['artist'] ?? ''}'.split(RegExp('[,&]')).first.trim();
+  if (id.isEmpty || title.isEmpty || artist.isEmpty) return null;
+
+  // "videoId|seconds", or '' when the song has no vertical video.
+  final key = 'yt_vertical_v1_$id';
+  var found = await getData(
+    'cache',
+    key,
+    cachingDuration: const Duration(days: 30),
+  );
+  if (found is! String) {
+    found = await _findVerticalVideo(title, artist, song['duration']) ?? '';
+    unawaited(addOrUpdateData<String>('cache', key, found));
+  }
+  if (found.isEmpty) return null;
+  final [videoId, seconds] = found.split('|');
+  return (id: videoId, length: Duration(seconds: int.tryParse(seconds) ?? 0));
+}
+
+Future<String?> _findVerticalVideo(
+  String title,
+  String artist,
+  Object? duration,
+) async {
+  final bareTitle = title
+      .replaceAll(RegExp(r'\s*[\(\[][^\)\]]*[\)\]]'), '')
+      .replaceAll(RegExp(r'\s+(feat|ft)\.?\s.*$', caseSensitive: false), '')
+      .trim();
+  final wantedTitle = _key(bareTitle);
+  final wantedArtist = _key(artist);
+  if (wantedTitle.isEmpty || wantedArtist.isEmpty) return null;
+  final seconds = duration is num
+      ? duration.toInt()
+      : int.tryParse('${duration ?? ''}');
+  final results = await ytClient.search.search(
+    '$artist $bareTitle vertical video',
+  );
+  final vertical = RegExp(r'\bvertical\b', caseSensitive: false);
+  final notIt = RegExp(
+    r'\b(lyrics?|live|cover|karaoke|reaction|remix|sped up|slowed|'
+    r'dance|tutorial|behind the scenes)\b',
+    caseSensitive: false,
+  );
+  for (final v in results.take(10)) {
+    if (!vertical.hasMatch(v.title) || notIt.hasMatch(v.title)) continue;
+    if (!_key(v.title).contains(wantedTitle)) continue;
+    // The artist's own channel (or their VEVO), not a fan's crop.
+    final channel = _key(v.author);
+    final byArtist =
+        channel.contains(wantedArtist) ||
+        (channel.length >= 4 && wantedArtist.contains(channel)) ||
+        channel.endsWith('vevo');
+    if (!byArtist) continue;
+    final length = v.duration?.inSeconds;
+    if (seconds != null && length != null && (length - seconds).abs() > 30) {
+      continue;
+    }
+    return '${v.id.value}|${length ?? 0}';
+  }
+  return null;
+}
+
 /// Where a slice of [length] starts in a video: a third of the way in,
 /// where it has got going (the chorus, often), never past its end.
 Duration sliceStart(Duration video, Duration length) {
@@ -77,7 +146,7 @@ Duration sliceStart(Duration video, Duration length) {
 /// hours (the addresses expire), so a video seen again starts at once.
 Future<({String video, String? audio, Map<String, String> headers})?>
 youtubeStreamsFor(String videoId, {bool audio = false}) async {
-  final key = 'yt_streams_v1_${videoId}_${_height()}${audio ? '_a' : ''}';
+  final key = 'yt_streams_v2_${videoId}_${_height()}${audio ? '_a' : ''}';
   final kept = await getData(
     'cache',
     key,
@@ -145,11 +214,13 @@ Future<CanvasVideo?> youtubeCanvasFor(Map song) async {
 int _height() => dataSaverOn ? 360 : (Platform.isWindows ? 720 : 480);
 
 /// [_height] in H.264 (mp4) first, which plays everywhere. Without that
-/// height: the nearest below, else the smallest above.
+/// height: the nearest below, else the smallest above. Measured on the
+/// short side, so a vertical video gets 720×1280, not 405×720.
 VideoOnlyStreamInfo? _pick(List<VideoOnlyStreamInfo> streams) {
   final target = _height();
   int rank(VideoOnlyStreamInfo s) {
-    final h = s.videoResolution.height;
+    final r = s.videoResolution;
+    final h = r.width < r.height ? r.width : r.height;
     final mp4 = s.container == StreamContainer.mp4 ? 0 : 1;
     final distance = h == target
         ? 0

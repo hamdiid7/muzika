@@ -21,6 +21,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:muzika/services/itunes_catalog.dart';
 import 'package:muzika/services/router_service.dart';
+import 'package:muzika/services/youtube_canvas.dart' show MusicVideo;
 
 /// A clip picked elsewhere (an artist's Clips row, Liked clips) for the
 /// Clips tab to show first; the feed carries on after it.
@@ -30,6 +31,22 @@ final clipRequest = ValueNotifier<AppleClip?>(null);
 void openClip(AppleClip clip) {
   clipRequest.value = clip;
   NavigationManager.router.go(NavigationManager.discoverPath);
+}
+
+/// Songs whose whole music video Clips plays (from the player's "Video"),
+/// with where in it to start: where the song had got to.
+final clipFullFrom = <String, Duration>{};
+
+/// The video Clips plays for a song opened from the player (its vertical
+/// video), instead of the music video it would find itself.
+final clipVideoOf = <String, MusicVideo>{};
+
+/// The player's "Video": Clips opens on [song]'s [video], the whole of it
+/// from [at] (not the feed's 20 s slice).
+void openSongVideo(Map song, MusicVideo video, Duration at) {
+  clipFullFrom['${song['ytid']}'] = at;
+  clipVideoOf['${song['ytid']}'] = video;
+  openClip((song: Map<String, dynamic>.from(song), url: ''));
 }
 
 // ---------------------------------------------------------------------------

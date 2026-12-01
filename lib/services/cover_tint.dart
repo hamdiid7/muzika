@@ -124,9 +124,11 @@ Future<Color?> _readColor(Uri art) async {
   }
 }
 
-/// The page colour with more of [cover] (the mini player and the bottom bar
-/// under it): near black in dark mode, near white in light mode, so the text
-/// on it reads as before.
+/// A faint artwork accent over a page's existing background.
+Color subtleCoverTint(Color? cover, Color surface) =>
+    cover == null ? surface : Color.lerp(surface, cover, 0.04)!;
+
+/// The mini player's stronger tint, mixed into near black or near white.
 Color coverTinted(Color? cover, ColorScheme scheme, {double? amount}) {
   if (cover == null) return scheme.surface;
   return scheme.brightness == Brightness.dark

@@ -201,6 +201,7 @@ Future<List> fetchSongsList(String searchQuery) async {
     // If not in cache, perform the search
     final List<Video> searchResults = await ytClient.search.search(searchQuery);
     final songsList = searchResults
+        .where(isSingleSong)
         .map((video) => returnSongLayout(0, video))
         .toList();
 
@@ -432,7 +433,9 @@ Future<List> _getRecommendationsFromSeedSongs(List seedSongs) async {
       final song = await ytClient.videos.get(
         youtubeIdOf('${songData['ytid']}'),
       );
-      final related = await ytClient.videos.getRelatedVideos(song) ?? [];
+      final related = [
+        ...?await ytClient.videos.getRelatedVideos(song),
+      ].where(isSingleSong).toList();
       for (var i = 0; i < related.length && i < 8; i++) {
         final s = returnSongLayout(0, related[i]);
         final id = s['ytid'];
@@ -864,6 +867,23 @@ Future<List<Map<String, int>>> getSkipSegments(String id) async {
   }
 }
 
+/// Whether a YouTube video is a single song, not an hour-long DJ mix, a
+/// "best of" compilation, a full album or a live stream: those never go
+/// into the queue, the radio or recommendations.
+bool isSingleSong(Video video) {
+  if (video.isLive) return false;
+  final length = video.duration;
+  if (length != null && length > const Duration(minutes: 12)) return false;
+  return !_notASong.hasMatch(video.title);
+}
+
+final _notASong = RegExp(
+  r'\b(mix \d+|mixtape|megamix|mixed by|dj mix|dj set|best of|greatest hits|'
+  r'full album|compilation|non ?stop|playlist|\d+ ?hours?|\d+ ?hrs|top \d+|'
+  r'\d+ songs|bpm \d+)\b',
+  caseSensitive: false,
+);
+
 /// The first song related to [songYtId] whose ytid is not in [excludedYtIds].
 Future<Map<String, dynamic>?> getSimilarSong(
   String songYtId, {
@@ -873,7 +893,7 @@ Future<Map<String, dynamic>?> getSimilarSong(
     final song = await ytClient.videos.get(youtubeIdOf(songYtId));
     final relatedSongs = await ytClient.videos.getRelatedVideos(song) ?? [];
 
-    for (final video in relatedSongs) {
+    for (final video in relatedSongs.whereType<Video>().where(isSingleSong)) {
       final candidate = returnSongLayout(0, video);
       if (!excludedYtIds.contains(candidate['ytid']?.toString())) {
         return candidate;

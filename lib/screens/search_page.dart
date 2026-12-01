@@ -229,7 +229,8 @@ class _SearchPageState extends State<SearchPage> {
         return;
       }
       setState(() {
-        _suggestionsList = List.from(suggestions);
+        // Three, shown first: the rest of the list is the matches.
+        _suggestionsList = suggestions.take(3).toList();
         _liveArtists = artists;
         _liveSongs = songs.take(4).toList();
       });
@@ -747,8 +748,10 @@ class _SearchPageState extends State<SearchPage> {
                                 recent.isEmpty &&
                                 _searchBar.text.isEmpty)
                               _buildStartHint(),
-                            // What matches so far: the user's own songs, then
-                            // artists, then songs from everywhere.
+                            // Suggested searches first, then what matches so
+                            // far: the user's own songs, artists, songs.
+                            for (final (i, query) in _suggestionsList.indexed)
+                              _suggestionRow(i, query),
                             for (final song in mine) _librarySongRow(song),
                             for (final artist in _liveArtists)
                               _entityRow(
@@ -785,8 +788,6 @@ class _SearchPageState extends State<SearchPage> {
                                   );
                                 },
                               ),
-                            for (final (i, query) in _suggestionsList.indexed)
-                              _suggestionRow(i, query),
                           ],
                         );
                       },

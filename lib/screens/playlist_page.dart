@@ -607,7 +607,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [
-              _tinted(tint.data, scheme) ?? scheme.surface,
+              subtleCoverTint(tint.data, scheme.surface),
               scheme.surface,
             ],
           ),
@@ -619,14 +619,6 @@ class _PlaylistPageState extends State<PlaylistPage> {
       ),
     );
   }
-
-  Color? _tinted(Color? cover, ColorScheme scheme) => cover == null
-      ? null
-      : coverTinted(
-          cover,
-          scheme,
-          amount: scheme.brightness == Brightness.dark ? 0.45 : 0.32,
-        );
 
   /// The grey search box of the design (the same grey as the name boxes),
   /// sized to sit level with the back arrow.

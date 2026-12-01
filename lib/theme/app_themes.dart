@@ -137,10 +137,9 @@ const _muzikaDark = ColorScheme(
 );
 
 ThemeData getAppTheme(ColorScheme colorScheme, {Color? tint}) {
-  // The playing cover's colour in every surface: the whole app takes on
-  // the song (Muzika), still light or dark enough for the text on it.
+  // A faint trace of the playing cover on app surfaces.
   if (tint != null) {
-    final amount = colorScheme.brightness == Brightness.light ? 0.10 : 0.14;
+    final amount = colorScheme.brightness == Brightness.light ? 0.02 : 0.03;
     Color mix(Color c) => Color.lerp(c, tint, amount)!;
     colorScheme = colorScheme.copyWith(
       surface: mix(colorScheme.surface),

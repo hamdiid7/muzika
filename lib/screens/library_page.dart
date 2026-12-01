@@ -152,8 +152,7 @@ class _LibraryPageState extends State<LibraryPage> {
                     child: _buildChips(kinds),
                   ),
                 ),
-                // Liked, Recently played and Downloaded lead the list,
-                // pinned (offline too).
+                // Liked songs and Recently played lead the list.
                 if (_filter == null || _filter == 'playlist')
                   SliverPadding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -426,13 +425,6 @@ class _LibraryPageState extends State<LibraryPage> {
         userRecentlyPlayed.value,
         Icons.history_rounded,
         '/library/userSongs/recents',
-      ),
-      // What the Offline tab held: songs downloaded or saved from playing.
-      row(
-        'Downloaded',
-        userOfflineSongs.value,
-        Icons.download_done_rounded,
-        '/library/userSongs/offline',
       ),
     ];
   }

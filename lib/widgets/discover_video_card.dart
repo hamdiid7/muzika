@@ -27,6 +27,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:muzika/services/clip_framing.dart';
 import 'package:muzika/services/clip_requests.dart';
 import 'package:muzika/services/common_services.dart';
+import 'package:muzika/services/synced_lyrics.dart' show SongLyrics;
 import 'package:muzika/theme/muzika_tokens.dart';
 import 'package:muzika/utilities/song_credits.dart';
 import 'package:muzika/widgets/lyric_video.dart';
@@ -53,6 +54,8 @@ class ClipCard extends StatelessWidget {
     required this.onOpenPlayer,
     this.lyrics,
     this.lyricPosition,
+    this.videoLyrics,
+    this.videoLyricOffset = Duration.zero,
   });
 
   final Map song;
@@ -75,6 +78,11 @@ class ClipCard extends StatelessWidget {
 
   /// Where a lyric video's song is, from Clips' own player.
   final Stream<Duration>? lyricPosition;
+
+  /// Synced lyrics shown over the music video (opened from the player's
+  /// "Video"), and the intro the video has before the song starts.
+  final SongLyrics? videoLyrics;
+  final Duration videoLyricOffset;
 
   String? _first(List<String> keys) =>
       [for (final k in keys) song[k]?.toString() ?? '']
@@ -148,6 +156,12 @@ class ClipCard extends StatelessWidget {
                 color: Colors.white70,
               ),
             ),
+          ),
+        if (videoLyrics != null && playing && player != null)
+          VideoLyricLine(
+            lyrics: videoLyrics!,
+            position: player!.stream.position,
+            offset: videoLyricOffset,
           ),
         GestureDetector(
           behavior: HitTestBehavior.opaque,

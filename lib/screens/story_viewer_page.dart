@@ -23,6 +23,7 @@ import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:muzika/services/app_foreground.dart';
 import 'package:muzika/services/analytics.dart';
 import 'package:muzika/main.dart' show audioHandler;
 import 'package:muzika/services/deezer_catalog.dart' show deezerArtistPhoto;
@@ -196,6 +197,7 @@ class _StoryViewerPageState extends State<StoryViewerPage>
   @override
   void initState() {
     super.initState();
+    appInForeground.addListener(_onForeground);
     if (_musicWasPlaying) unawaited(audioHandler.pause());
     // Once on screen: starting it marks it seen, which redraws Home's row.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -204,7 +206,12 @@ class _StoryViewerPageState extends State<StoryViewerPage>
   }
 
   @override
+  /// Locked: the story holds (as when pressed), and goes on when back.
+  void _onForeground() => _hold(!appInForeground.value);
+
+  @override
   void dispose() {
+    appInForeground.removeListener(_onForeground);
     _token++;
     _progress.dispose();
     _pages.dispose();

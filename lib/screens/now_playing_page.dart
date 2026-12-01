@@ -27,11 +27,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:muzika/main.dart' show audioHandler;
 import 'package:muzika/models/position_data.dart';
 import 'package:muzika/screens/lyrics_page.dart';
+import 'package:muzika/services/clip_requests.dart' show openSongVideo;
 import 'package:muzika/services/cover_tint.dart';
 import 'package:muzika/services/data_saver.dart';
 import 'package:muzika/services/settings_manager.dart';
 import 'package:muzika/services/smart_shuffle.dart';
 import 'package:muzika/services/synced_lyrics.dart';
+import 'package:muzika/services/youtube_canvas.dart'
+    show MusicVideo, verticalVideoFor;
 import 'package:muzika/theme/muzika_tokens.dart';
 import 'package:muzika/utilities/song_credits.dart';
 import 'package:muzika/widgets/hold_for_speed.dart';
@@ -109,11 +112,7 @@ class _NowPlayingPageState extends State<NowPlayingPage>
             end: Alignment.bottomCenter,
             stops: const [0, 0.8],
             colors: [
-              coverTinted(
-                cover,
-                scheme,
-                amount: scheme.brightness == Brightness.dark ? 0.45 : 0.32,
-              ),
+              subtleCoverTint(cover, scheme.surface),
               scheme.surface,
             ],
           ),
@@ -398,6 +397,7 @@ class _PlayerBody extends StatelessWidget {
                   style: muzikaBody(16, color: scheme.onSurfaceVariant),
                 ),
               ),
+              _VideoButton(key: ValueKey('${song['ytid']}'), song: song),
               for (final button in [
                 MuzikaDownloadButton(song: song, size: 24),
                 MuzikaAddButton(song: song, size: 20),
@@ -423,6 +423,66 @@ class _PlayerBody extends StatelessWidget {
         const _Controls(),
         const SizedBox(height: 26),
       ],
+    );
+  }
+}
+
+/// "Video" beside the song's buttons when the song has an official
+/// vertical video: Clips opens on it, full screen, from where the song is.
+class _VideoButton extends StatelessWidget {
+  const _VideoButton({super.key, required this.song});
+
+  final Map song;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return FutureBuilder<MusicVideo?>(
+      future: verticalVideoFor(song).catchError((_) => null),
+      builder: (context, snap) {
+        final video = snap.data;
+        if (video == null) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(right: 2),
+          child: Tooltip(
+            message: 'Watch the video',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => openSongVideo(
+                song,
+                video,
+                audioHandler.audioPlayer.position,
+              ),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(8, 4, 10, 4),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      FluentIcons.video_clip_20_regular,
+                      size: 18,
+                      color: scheme.onSurface,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      'Video',
+                      style: muzikaBody(
+                        12.5,
+                        weight: 700,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

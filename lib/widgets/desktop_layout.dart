@@ -259,10 +259,10 @@ class _Sidebar extends StatelessWidget {
       FluentIcons.search_24_filled,
     ),
     (
-      MuzikaTab.discover,
-      'Clips',
-      FluentIcons.video_clip_24_regular,
-      FluentIcons.video_clip_24_filled,
+      MuzikaTab.offline,
+      'Offline',
+      FluentIcons.arrow_download_24_regular,
+      FluentIcons.arrow_download_24_filled,
     ),
     (
       MuzikaTab.library,
